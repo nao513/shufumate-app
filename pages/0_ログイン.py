@@ -38,8 +38,12 @@ if submitted:
         st.warning("パスワードを入力してください。")
     else:
         try:
-            success = login(login_id.strip(), password.strip(), remember=remember)
-                except Exception as e:
+            success = login(
+                login_id.strip(),
+                password.strip(),
+                remember=remember,
+            )
+        except Exception as e:
             print("LOGIN ERROR:", type(e).__name__, flush=True)
             st.error("ログイン処理中にエラーが発生しました。")
         else:
