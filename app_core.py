@@ -1,4 +1,6 @@
 import streamlit as st
+import streamlit.components.v1 as components
+import time
 import pandas as pd
 
 import hashlib
@@ -316,18 +318,94 @@ def find_user_by_email(email):
 # =========================================================
 # ログイン状態
 # =========================================================
-def is_logged_in():
+# 30日間の認証。ブラウザにはランダムなトークンのみ保存。
+_AUTH_COOKIE = components.declare_component(
+    "shufumate_auth_cookie", path=str(APP_ROOT / "auth_cookie")
+)
+_AUTH_HEADERS = ["token_hash", "user_id", "expires_at", "password_version", "revoked"]
+_AUTH_TTL = 30 * 24 * 60 * 60
 
-    return bool(
-        st.session_state.get(
-            "logged_in",
-            False,
-        )
-        and
-        st.session_state.get(
-            "user_id"
-        )
-    )
+
+def _auth_sheet():
+    return get_sheet("Sessions")
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _password_version(user):
+    return _digest(clean_text(user.get("password_hash")) + ":" + clean_text(user.get("password_salt")))
+
+
+def _cookie_sync():
+    state = st.session_state
+    op, token, nonce = state.get("_auth_pending", ("read", "", "read"))
+    result = _AUTH_COOKIE(op=op, token=token, nonce=nonce, key="shufumate_auth_bridge", default=None)
+    if not isinstance(result, dict) or result.get("nonce") != nonce:
+        st.caption("ログイン状態を確認しています…")
+        st.stop()
+    actual = clean_text(result.get("token"))
+    if op == "set" and actual != token:
+        st.warning("ブラウザにログイン情報を保存できませんでした。Cookie設定をご確認ください。")
+    state.pop("_auth_pending", None)
+    return actual
+
+
+def _find_session(token):
+    if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+        return None, None
+    sheet = _auth_sheet()
+    rows = sheet.get_all_values()
+    if not rows or rows[0] != _AUTH_HEADERS:
+        raise ValueError("Sessionsシートの見出しを確認してください")
+    digest = _digest(token)
+    for i, row in enumerate(rows[1:], 2):
+        if len(row) >= 5 and hmac.compare_digest(row[0], digest):
+            return i, row
+    return None, None
+
+
+def _validate_session(token):
+    _, row = _find_session(token)
+    if not row or row[4] != "0" or float(row[2]) <= time.time():
+        return None
+    user = find_user_by_user_id(row[1])
+    if not is_active_user(user) or not hmac.compare_digest(row[3], _password_version(user)):
+        return None
+    return user
+
+
+def is_logged_in():
+    state = st.session_state
+    # Cookie操作を完了してからページを表示する。
+    if "_auth_pending" in state or not state.get("_auth_checked"):
+        token = _cookie_sync()
+        if token:
+            try:
+                user = _validate_session(token)
+            except Exception:
+                st.error("認証情報を確認できません。通信状態とSessionsシートを確認してください。")
+                st.stop()
+            if user:
+                login_user(user)
+                state["_auth_token"] = token
+                state["_auth_validated_at"] = time.time()
+            elif state.get("_auth_token"):
+                state.clear()
+        state["_auth_checked"] = True
+    if state.get("_auth_token") and time.time() - state.get("_auth_validated_at", 0) >= 60:
+        try:
+            user = _validate_session(state["_auth_token"])
+        except Exception:
+            st.error("認証情報を確認できません。再読み込みしてください。")
+            st.stop()
+        if not user:
+            state.clear()
+            state["_auth_pending"] = ("delete", "", secrets.token_hex(8))
+            st.rerun()
+        state["_auth_validated_at"] = time.time()
+    return bool(state.get("logged_in") and state.get("user_id"))
 
 
 def get_user_id():
@@ -387,7 +465,7 @@ def login_user(user_record):
     return True
 
 
-def login(login_id, password):
+def login(login_id, password, remember=False):
 
     login_id = clean_text(login_id)
     password = clean_text(password)
@@ -412,68 +490,34 @@ def login(login_id, password):
     ):
         return False
 
+    if remember:
+        token = secrets.token_hex(32)
+        sheet = _auth_sheet()
+        if sheet.row_values(1) != _AUTH_HEADERS:
+            raise ValueError("Sessionsシートの見出しを確認してください")
+        sheet.append_row([_digest(token), clean_text(user.get("user_id")),
+                          str(int(time.time()) + _AUTH_TTL), _password_version(user), "0"],
+                         value_input_option="RAW")
+        st.session_state["_auth_token"] = token
+        st.session_state["_auth_validated_at"] = time.time()
+        st.session_state["_auth_pending"] = ("set", token, secrets.token_hex(8))
     return login_user(user)
 
 
 def logout():
+    token = st.session_state.get("_auth_token")
+    if token:
+        try:
+            row, _ = _find_session(token)
+            if row:
+                _auth_sheet().update_cell(row, 5, "1")
+        except Exception:
+            st.error("ログアウト処理に失敗しました。通信を確認して再試行してください。")
+            st.stop()
+    st.session_state.clear()
+    st.session_state["_auth_pending"] = ("delete", "", secrets.token_hex(8))
+    return
 
-    # =====================================================
-    # ログイン情報を削除
-    # =====================================================
-    for key in [
-        "logged_in",
-        "user_id",
-        "login_id",
-        "nickname",
-    ]:
-
-        st.session_state.pop(
-            key,
-            None,
-        )
-
-    # =====================================================
-    # 設定ページのウィジェット状態を削除
-    #
-    # 次回ログイン時はGoogle Sheetsの
-    # UserSettingsから初期値を読み直す
-    # =====================================================
-    settings_keys = [
-        key
-        for key in list(
-            st.session_state.keys()
-        )
-        if str(key).startswith(
-            "settings_"
-        )
-    ]
-
-    for key in settings_keys:
-
-        st.session_state.pop(
-            key,
-            None,
-        )
-
-    # =====================================================
-    # 相談ページの一時状態も削除
-    # =====================================================
-    consult_keys = [
-        key
-        for key in list(
-            st.session_state.keys()
-        )
-        if str(key).startswith(
-            "shufumate_consult_"
-        )
-    ]
-
-    for key in consult_keys:
-
-        st.session_state.pop(
-            key,
-            None,
-        )
 
 def require_login():
 

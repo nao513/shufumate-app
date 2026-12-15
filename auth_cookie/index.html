@@ -1,0 +1,5 @@
+<!doctype html><html><body><script>
+const send=(type,extra={})=>parent.postMessage({isStreamlitMessage:true,type,...extra},location.origin);
+const name='shufumate_auth_v1';
+window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent||e.data.type!=='streamlit:render')return; const a=e.data.args; let value='';try{if(a.op==='set')document.cookie=name+'='+encodeURIComponent(a.token)+'; Path=/; Max-Age=2592000; Secure; SameSite=Strict';if(a.op==='delete')document.cookie=name+'=; Path=/; Max-Age=0; Secure; SameSite=Strict';const item=document.cookie.split('; ').find(x=>x.startsWith(name+'='));value=item?decodeURIComponent(item.slice(name.length+1)):'';}catch(e){}send('streamlit:setComponentValue',{value:{nonce:a.nonce,token:value},dataType:'json'});send('streamlit:setFrameHeight',{height:0});});send('streamlit:componentReady',{apiVersion:1});
+</script></body></html>
