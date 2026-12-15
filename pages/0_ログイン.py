@@ -39,8 +39,9 @@ if submitted:
     else:
         try:
             success = login(login_id.strip(), password.strip(), remember=remember)
-        except Exception:
-            st.error("ログイン処理中にエラーが発生しました。通信状態と設定を確認してください。")
+                except Exception as e:
+            print("LOGIN ERROR:", type(e).__name__, flush=True)
+            st.error("ログイン処理中にエラーが発生しました。")
         else:
             if success:
                 st.switch_page("Home.py")
