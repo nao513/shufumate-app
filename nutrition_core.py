@@ -1,3 +1,5 @@
+import csv
+
 from pathlib import Path
 from functools import lru_cache
 SOURCE='文部科学省 日本食品標準成分表（八訂）増補2023年（2026年3月27日更新）'
