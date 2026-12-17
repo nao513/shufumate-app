@@ -1,5 +1,6 @@
 import csv
 import unicodedata
+import math
 
 from pathlib import Path
 from functools import lru_cache
